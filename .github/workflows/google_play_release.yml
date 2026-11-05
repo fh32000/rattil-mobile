@@ -140,18 +140,28 @@ jobs:
             echo "${{ secrets.KEY_PROPERTIES }}" > android/key.properties
             echo "${{ secrets.KEY_PROPERTIES }}" > android/app/key.properties
             echo "✅ Created key.properties from secrets.KEY_PROPERTIES"
-          elif [ -f "android/key.properties" ] && [ ! -f "android/app/key.properties" ]; then
+          elif [ -f "android/app/key.properties" ]; then
+            cp android/app/key.properties android/key.properties
+            echo "ℹ️ Synchronized android/app/key.properties to android/key.properties"
+          elif [ -f "android/key.properties" ]; then
             cp android/key.properties android/app/key.properties
             echo "ℹ️ Copied repository android/key.properties to android/app/key.properties"
           fi
 
-          # Verify that keystore exists
-          if [ -f "android/keystore/release.jks" ] || [ -f "android/app/keystore/release.jks" ]; then
-            echo "✅ Keystore verified successfully."
+          # Validate keystore password with keytool:
+          KEY_PASS=$(grep '^storePassword=' android/key.properties | cut -d'=' -f2 | tr -d '[:space:]')
+          if keytool -list -keystore android/keystore/release.jks -storepass "$KEY_PASS" >/dev/null 2>&1; then
+            echo "✅ Keystore verified successfully with keytool."
           else
-            echo "❌ Error: Keystore not found at android/keystore/release.jks!"
-            echo "Please configure secrets.ANDROID_KEYSTORE_BASE64 in GitHub Secrets."
-            exit 1
+            echo "⚠️ Warning: storePassword in key.properties failed keytool check, testing fallback 'rattil123'..."
+            if keytool -list -keystore android/keystore/release.jks -storepass "rattil123" >/dev/null 2>&1; then
+              echo "✅ Fallback 'rattil123' verified! Updating key.properties..."
+              sed -i 's/^storePassword=.*/storePassword=rattil123/' android/key.properties android/app/key.properties
+              sed -i 's/^keyPassword=.*/keyPassword=rattil123/' android/key.properties android/app/key.properties
+            else
+              echo "❌ Error: Could not verify keystore password with keytool!"
+              exit 1
+            fi
           fi
 
       # 8. Install Flutter dependencies
@@ -197,30 +207,39 @@ jobs:
             $ENV_ARG \
             --build-number="$BUILD_NUM" \
             --build-name="$VERSION_NAME" \
+            --no-tree-shake-icons \
             --android-skip-build-dependency-validation
 
-          AAB_FILE="build/app/outputs/bundle/release/app-release.aab"
-          if [ ! -f "$AAB_FILE" ]; then
-            echo "❌ Build failed: $AAB_FILE does not exist!"
+          AAB_FILE=$(find build/app/outputs/bundle/release -name "*.aab" 2>/dev/null | head -n 1)
+          if [ -z "$AAB_FILE" ] || [ ! -f "$AAB_FILE" ]; then
+            echo "❌ Build failed: no AAB bundle found in build/app/outputs/bundle/release/!"
             exit 1
           fi
-          sha256sum "$AAB_FILE" > "${AAB_FILE}.sha256"
+
+          if [ "$AAB_FILE" != "build/app/outputs/bundle/release/app-release.aab" ]; then
+            cp "$AAB_FILE" "build/app/outputs/bundle/release/app-release.aab"
+          fi
+          sha256sum "build/app/outputs/bundle/release/app-release.aab" > "build/app/outputs/bundle/release/app-release.aab.sha256"
 
           # 2. Build APK for standalone GitHub Release downloads
           flutter build apk --release \
             $ENV_ARG \
             --build-number="$BUILD_NUM" \
             --build-name="$VERSION_NAME" \
+            --no-tree-shake-icons \
             --android-skip-build-dependency-validation
 
-          APK_FILE="build/app/outputs/flutter-apk/app-release.apk"
-          if [ -f "$APK_FILE" ]; then
-            sha256sum "$APK_FILE" > "${APK_FILE}.sha256"
+          APK_FILE=$(find build/app/outputs/flutter-apk -name "*.apk" 2>/dev/null | grep -v "unaligned" | head -n 1)
+          if [ -n "$APK_FILE" ] && [ -f "$APK_FILE" ]; then
+            if [ "$APK_FILE" != "build/app/outputs/flutter-apk/app-release.apk" ]; then
+              cp "$APK_FILE" "build/app/outputs/flutter-apk/app-release.apk"
+            fi
+            sha256sum "build/app/outputs/flutter-apk/app-release.apk" > "build/app/outputs/flutter-apk/app-release.apk.sha256"
           fi
 
-          echo "✅ AAB built successfully: $(ls -lh "$AAB_FILE" | awk '{print $5}')"
-          if [ -f "$APK_FILE" ]; then
-            echo "✅ APK built successfully: $(ls -lh "$APK_FILE" | awk '{print $5}')"
+          echo "✅ AAB built successfully: $(ls -lh build/app/outputs/bundle/release/app-release.aab | awk '{print $5}')"
+          if [ -f "build/app/outputs/flutter-apk/app-release.apk" ]; then
+            echo "✅ APK built successfully: $(ls -lh build/app/outputs/flutter-apk/app-release.apk | awk '{print $5}')"
           fi
 
       # 10.1 Output Diagnostic Logs on Failure
