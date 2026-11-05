@@ -56,6 +56,12 @@ jobs:
           echo "=== Disk space after cleanup ==="
           df -h /
 
+      # 0.1 Enable Swap Space for Heavy Android Builds (Avoid OOM on GitHub Runners)
+      - name: Set up Swap Space
+        uses: actionhippie/swap-space@v1
+        with:
+          size: 4G
+
       # 1. Checkout repository source code
       - name: Checkout Code
         uses: actions/checkout@v4
@@ -79,6 +85,11 @@ jobs:
         with:
           channel: 'stable'
           cache: true
+
+      # 4.1 Accept Android SDK Licenses
+      - name: Accept Android SDK Licenses
+        run: |
+          yes | flutter doctor --android-licenses || true
 
       # 5. Prepare Environment Configuration (.env.json) if provided
       - name: Configure Environment Variables
@@ -110,12 +121,18 @@ jobs:
       # 7. Prepare Android Release Keystore & Signing Config
       - name: Setup Android Keystore
         run: |
-          mkdir -p android/keystore
+          mkdir -p android/keystore android/app/keystore
 
           # Decode Base64 keystore if secret is provided:
           if [ -n "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" ]; then
             echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 -d > android/keystore/release.jks
             echo "✅ Decoded release.jks from secrets.ANDROID_KEYSTORE_BASE64"
+          fi
+
+          # Ensure keystore exists in all expected Gradle paths:
+          if [ -f "android/keystore/release.jks" ]; then
+            cp android/keystore/release.jks android/app/keystore/release.jks
+            cp android/keystore/release.jks android/app/upload-keystore.jks 2>/dev/null || true
           fi
 
           # Write key.properties if secret is provided:
@@ -129,8 +146,8 @@ jobs:
           fi
 
           # Verify that keystore exists
-          if [ -f "android/keystore/release.jks" ]; then
-            echo "✅ Keystore verified: android/keystore/release.jks"
+          if [ -f "android/keystore/release.jks" ] || [ -f "android/app/keystore/release.jks" ]; then
+            echo "✅ Keystore verified successfully."
           else
             echo "❌ Error: Keystore not found at android/keystore/release.jks!"
             echo "Please configure secrets.ANDROID_KEYSTORE_BASE64 in GitHub Secrets."
@@ -193,7 +210,8 @@ jobs:
           flutter build apk --release \
             $ENV_ARG \
             --build-number="$BUILD_NUM" \
-            --build-name="$VERSION_NAME"
+            --build-name="$VERSION_NAME" \
+            --android-skip-build-dependency-validation
 
           APK_FILE="build/app/outputs/flutter-apk/app-release.apk"
           if [ -f "$APK_FILE" ]; then
@@ -204,6 +222,13 @@ jobs:
           if [ -f "$APK_FILE" ]; then
             echo "✅ APK built successfully: $(ls -lh "$APK_FILE" | awk '{print $5}')"
           fi
+
+      # 10.1 Output Diagnostic Logs on Failure
+      - name: Output Diagnostic Logs on Failure
+        if: failure()
+        run: |
+          echo "=== Recent Gradle Daemon Logs ==="
+          tail -n 150 ~/.gradle/daemon/*/*.log 2>/dev/null || true
 
       # 11. Upload Artifacts to GitHub Run (for backup / manual download)
       - name: Upload Artifacts to GitHub Run
@@ -217,9 +242,24 @@ jobs:
             build/app/outputs/flutter-apk/app-release.apk.sha256
           retention-days: 30
 
+      # 11.5 Check Play Store Secret Availability
+      - name: Check Play Store Secret
+        id: play_secret_check
+        env:
+          PLAY_SECRET: ${{ secrets.PLAY_STORE_JSON_KEY }}
+        run: |
+          if [ -n "$PLAY_SECRET" ]; then
+            echo "HAS_PLAY_SECRET=true" >> $GITHUB_OUTPUT
+            echo "✅ Google Play Service Account JSON secret is configured."
+          else
+            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
+            echo "⚠️ secrets.PLAY_STORE_JSON_KEY not configured. Google Play upload will be skipped."
+          fi
+
       # 12. Deploy to Google Play Console
       - name: Deploy to Google Play Console
         id: deploy_play_store
+        if: steps.play_secret_check.outputs.HAS_PLAY_SECRET == 'true'
         uses: r0adkll/upload-google-play@v1
         continue-on-error: true
         with:
@@ -232,14 +272,15 @@ jobs:
 
       # 13. Wait before retry (if Google Play experienced transient 503 error)
       - name: Wait before retry (if transient 503)
-        if: steps.deploy_play_store.outcome == 'failure'
+        if: steps.play_secret_check.outputs.HAS_PLAY_SECRET == 'true' && steps.deploy_play_store.outcome == 'failure'
         run: |
           echo "⚠️ Initial Google Play deployment returned an error. Waiting 15 seconds before retry..."
           sleep 15
 
       # 14. Retry Deploy to Google Play Console
       - name: Retry Deploy to Google Play Console
-        if: steps.deploy_play_store.outcome == 'failure'
+        id: retry_deploy_play_store
+        if: steps.play_secret_check.outputs.HAS_PLAY_SECRET == 'true' && steps.deploy_play_store.outcome == 'failure'
         continue-on-error: true
         uses: r0adkll/upload-google-play@v1
         with:
@@ -249,6 +290,16 @@ jobs:
           track: ${{ steps.build_app.outputs.TARGET_TRACK }}
           status: ${{ steps.build_app.outputs.RELEASE_STATUS }}
           whatsNewDirectory: distribution/whatsnew
+
+      # 15. Verify Google Play Deployment
+      - name: Verify Google Play Deployment
+        if: steps.play_secret_check.outputs.HAS_PLAY_SECRET == 'true'
+        run: |
+          if [ "${{ steps.deploy_play_store.outcome }}" != "success" ] && [ "${{ steps.retry_deploy_play_store.outcome }}" != "success" ]; then
+            echo "❌ Fatal Error: Google Play deployment failed on both attempts! See log above for the exact Google Play Console rejection reason."
+            exit 1
+          fi
+          echo "🎉 Google Play deployment verified successfully!"
 
       # 16. Create GitHub Release with AAB and APK Assets (when triggered by release tag)
       - name: Create GitHub Release
