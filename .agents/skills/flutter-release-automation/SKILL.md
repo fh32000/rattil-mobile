@@ -225,8 +225,8 @@ Outcome handling:
    - Tag and push new version tag.
 
 #### 🟡 Category B — External / Credentials Intervention (Developer action needed):
-- Invalid/missing `PLAY_STORE_JSON_KEY` in GitHub Repository Secrets.
-- Expired service account credentials on Google Cloud / Play Console.
+- Invalid/missing `GOOGLE_SERVICES_JSON` or `PLAY_STORE_JSON_KEY` in GitHub Repository Secrets / Variables.
+- Expired or insufficient Google Play Console / Google Cloud Service Account permissions.
 - Report clearly to the user with exact instructions on what secret or permission needs updating.
 
 ---
