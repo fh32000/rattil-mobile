@@ -1,7 +1,7 @@
 name: rattil
 description: "ورتِّله - تطبيق القرآن الكريم"
 publish_to: 'none'
-version: 1.0.21+9
+version: 1.0.22+10
 
 environment:
   sdk: ^3.8.1
