@@ -91,6 +91,13 @@ jobs:
         run: |
           yes | flutter doctor --android-licenses || true
 
+      # 4.2 Setup Android NDK (pinned to r27b for 27.0.12077973 compatibility)
+      - name: Setup Android NDK
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27b
+          link-to-sdk: true
+
       # 5. Prepare Environment Configuration (.env.json) if provided
       - name: Configure Environment Variables
         env:
@@ -203,12 +210,18 @@ jobs:
           fi
 
           # 1. Build AAB for Google Play Store
-          flutter build appbundle --release \
+          echo "📦 Starting flutter build appbundle..."
+          if ! flutter build appbundle --release \
             $ENV_ARG \
             --build-number="$BUILD_NUM" \
             --build-name="$VERSION_NAME" \
             --no-tree-shake-icons \
-            --android-skip-build-dependency-validation
+            --android-skip-build-dependency-validation 2>&1 | tee /tmp/flutter_aab.log; then
+              echo "❌ Error: flutter build appbundle failed!"
+              echo "=== Recent Flutter AAB Build Log ==="
+              tail -n 100 /tmp/flutter_aab.log
+              exit 1
+          fi
 
           AAB_FILE=$(find build/app/outputs/bundle/release -name "*.aab" 2>/dev/null | head -n 1)
           if [ -z "$AAB_FILE" ] || [ ! -f "$AAB_FILE" ]; then
@@ -222,12 +235,18 @@ jobs:
           sha256sum "build/app/outputs/bundle/release/app-release.aab" > "build/app/outputs/bundle/release/app-release.aab.sha256"
 
           # 2. Build APK for standalone GitHub Release downloads
-          flutter build apk --release \
+          echo "📦 Starting flutter build apk..."
+          if ! flutter build apk --release \
             $ENV_ARG \
             --build-number="$BUILD_NUM" \
             --build-name="$VERSION_NAME" \
             --no-tree-shake-icons \
-            --android-skip-build-dependency-validation
+            --android-skip-build-dependency-validation 2>&1 | tee /tmp/flutter_apk.log; then
+              echo "❌ Error: flutter build apk failed!"
+              echo "=== Recent Flutter APK Build Log ==="
+              tail -n 100 /tmp/flutter_apk.log
+              exit 1
+          fi
 
           APK_FILE=$(find build/app/outputs/flutter-apk -name "*.apk" 2>/dev/null | grep -v "unaligned" | head -n 1)
           if [ -n "$APK_FILE" ] && [ -f "$APK_FILE" ]; then
@@ -246,8 +265,23 @@ jobs:
       - name: Output Diagnostic Logs on Failure
         if: failure()
         run: |
+          echo "=== Tail of AAB Build Log ==="
+          tail -n 100 /tmp/flutter_aab.log 2>/dev/null || true
+          echo "=== Tail of APK Build Log ==="
+          tail -n 100 /tmp/flutter_apk.log 2>/dev/null || true
           echo "=== Recent Gradle Daemon Logs ==="
           tail -n 150 ~/.gradle/daemon/*/*.log 2>/dev/null || true
+
+      # 10.2 Upload Build Diagnostics on Failure
+      - name: Upload Diagnostics on Failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-failure-diagnostics
+          path: |
+            /tmp/flutter_aab.log
+            /tmp/flutter_apk.log
+          retention-days: 7
 
       # 11. Upload Artifacts to GitHub Run (for backup / manual download)
       - name: Upload Artifacts to GitHub Run
