@@ -12,3 +12,11 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# Whitelist release signing configs and keystores for CI/CD builds
+!key.properties
+!app/key.properties
+!keystore/
+!keystore/*.jks
+!app/keystore/
+!app/keystore/*.jks

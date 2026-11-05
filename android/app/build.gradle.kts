@@ -37,7 +37,16 @@ android {
             create("release") {
                 keyAlias = keystoreProperties["keyAlias"] as String
                 keyPassword = keystoreProperties["keyPassword"] as String
-                storeFile = file(keystoreProperties["storeFile"] as String)
+                val rawPath = keystoreProperties["storeFile"] as String
+                val candidate1 = file(rawPath)
+                val candidate2 = rootProject.file(rawPath)
+                val candidate3 = rootProject.file("app/$rawPath")
+                storeFile = when {
+                    candidate1.exists() -> candidate1
+                    candidate2.exists() -> candidate2
+                    candidate3.exists() -> candidate3
+                    else -> candidate1
+                }
                 storePassword = keystoreProperties["storePassword"] as String
             }
         }
