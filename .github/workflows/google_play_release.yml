@@ -114,10 +114,21 @@ jobs:
 
       # 6. Prepare Android google-services.json Configuration
       - name: Setup Google Services Config
+        env:
+          SECRET_GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          VAR_GS: ${{ vars.GOOGLE_SERVICES_JSON }}
+          SECRET_FBS: ${{ secrets.FIREBASE_GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "${{ secrets.GOOGLE_SERVICES_JSON }}" ]; then
-            echo "${{ secrets.GOOGLE_SERVICES_JSON }}" > android/app/google-services.json
-            echo "✅ Created android/app/google-services.json from secrets.GOOGLE_SERVICES_JSON"
+          CANDIDATE="${SECRET_FBS}"
+          GS_VAL="${SECRET_GS:-${VAR_GS}}"
+          # If GS_VAL is a Firebase client config (contains project_info), use it:
+          if [ -n "$GS_VAL" ] && echo "$GS_VAL" | grep -q '"project_info"'; then
+            CANDIDATE="$GS_VAL"
+          fi
+
+          if [ -n "$CANDIDATE" ]; then
+            echo "$CANDIDATE" > android/app/google-services.json
+            echo "✅ Created android/app/google-services.json from Firebase config"
           elif [ -f "android/app/google-services.json" ]; then
             echo "ℹ️ Using existing android/app/google-services.json found in repository."
           else
@@ -295,19 +306,61 @@ jobs:
             build/app/outputs/flutter-apk/app-release.apk.sha256
           retention-days: 30
 
-      # 11.5 Check Play Store Secret Availability
+      # 11.5 Check Play Store Secret Availability & Prepare Credentials
       - name: Check Play Store Secret
         id: play_secret_check
         env:
-          PLAY_SECRET: ${{ secrets.PLAY_STORE_JSON_KEY }}
+          SECRET_GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          VAR_GS: ${{ vars.GOOGLE_SERVICES_JSON }}
+          SECRET_PSK: ${{ secrets.PLAY_STORE_JSON_KEY }}
+          VAR_PSK: ${{ vars.PLAY_STORE_JSON_KEY }}
         run: |
-          if [ -n "$PLAY_SECRET" ]; then
-            echo "HAS_PLAY_SECRET=true" >> $GITHUB_OUTPUT
-            echo "✅ Google Play Service Account JSON secret is configured."
-          else
+          CANDIDATE_SECRET="${SECRET_GS:-${VAR_GS:-${SECRET_PSK:-${VAR_PSK}}}}"
+          if [ -z "$CANDIDATE_SECRET" ]; then
             echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
-            echo "⚠️ secrets.PLAY_STORE_JSON_KEY not configured. Google Play upload will be skipped."
+            echo "❌ Error: Neither GOOGLE_SERVICES_JSON nor PLAY_STORE_JSON_KEY is configured in GitHub Secrets / Variables."
+            exit 1
           fi
+
+          # Handle potential base64 encoding:
+          KEY_CONTENT="$CANDIDATE_SECRET"
+          if ! echo "$KEY_CONTENT" | grep -q '{'; then
+            DECODED=$(echo "$CANDIDATE_SECRET" | base64 -d 2>/dev/null || true)
+            if echo "$DECODED" | grep -q '{'; then
+              echo "ℹ️ Secret was base64 encoded. Decoded successfully."
+              KEY_CONTENT="$DECODED"
+            fi
+          fi
+
+          # Validate JSON structure:
+          if ! echo "$KEY_CONTENT" | jq . >/dev/null 2>&1; then
+            echo "❌ Error: The secret value in GOOGLE_SERVICES_JSON / PLAY_STORE_JSON_KEY is not valid JSON!"
+            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+          # Validate if this is a Google Cloud Service Account (required for Google Play Developer API):
+          CLIENT_EMAIL=$(echo "$KEY_CONTENT" | jq -r '.client_email // empty')
+          PRIVATE_KEY=$(echo "$KEY_CONTENT" | jq -r '.private_key // empty')
+          KEY_TYPE=$(echo "$KEY_CONTENT" | jq -r '.type // empty')
+
+          if [ -z "$PRIVATE_KEY" ] || [ -z "$CLIENT_EMAIL" ]; then
+            echo "⚠️ Warning: The JSON provided in GOOGLE_SERVICES_JSON does not contain 'client_email' or 'private_key'."
+            if echo "$KEY_CONTENT" | grep -q '"project_info"'; then
+              echo "❌ Error: The JSON provided is a Firebase client 'google-services.json' config, NOT a Google Cloud / Google Play Developer API Service Account Key!"
+              echo "👉 Google Play Console upload requires a Service Account JSON private key created in Google Cloud Console / Play Console with Play Developer permissions."
+            fi
+            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+          MASKED_EMAIL=$(echo "$CLIENT_EMAIL" | sed 's/^\(.\{3\}\).*\(@.*\)$/\1***\2/')
+          echo "✅ Detected valid Google Play Service Account: $MASKED_EMAIL (type: $KEY_TYPE)"
+
+          # Save service account file securely for r0adkll/upload-google-play:
+          echo "$KEY_CONTENT" > "$GITHUB_WORKSPACE/service_account.json"
+          chmod 600 "$GITHUB_WORKSPACE/service_account.json"
+          echo "HAS_PLAY_SECRET=true" >> $GITHUB_OUTPUT
 
       # 12. Deploy to Google Play Console
       - name: Deploy to Google Play Console
@@ -316,7 +369,7 @@ jobs:
         uses: r0adkll/upload-google-play@v1
         continue-on-error: true
         with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_STORE_JSON_KEY }}
+          serviceAccountJson: service_account.json
           packageName: woostore.dev.rattil
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
           track: ${{ steps.build_app.outputs.TARGET_TRACK }}
@@ -337,7 +390,7 @@ jobs:
         continue-on-error: true
         uses: r0adkll/upload-google-play@v1
         with:
-          serviceAccountJsonPlainText: ${{ secrets.PLAY_STORE_JSON_KEY }}
+          serviceAccountJson: service_account.json
           packageName: woostore.dev.rattil
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
           track: ${{ steps.build_app.outputs.TARGET_TRACK }}
@@ -353,6 +406,11 @@ jobs:
             exit 1
           fi
           echo "🎉 Google Play deployment verified successfully!"
+
+      # 15.1 Clean Service Account Key
+      - name: Clean Temporary Service Account File
+        if: always()
+        run: rm -f "$GITHUB_WORKSPACE/service_account.json"
 
       # 16. Create GitHub Release with AAB and APK Assets (when triggered by release tag)
       - name: Create GitHub Release
