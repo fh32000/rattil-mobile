@@ -21,6 +21,30 @@ enum LetterHarakaType {
   String get folderName => name;
 }
 
+/// بيانات مثال قرآني مرتبط بحركة من حركات الحرف
+class LetterExample {
+  final int exampleNumber;
+  final String assetPath;
+  final int surahNumber;
+  final String surahNameArabic;
+  final int ayahNumber;
+  final String targetWord;
+  final String ayahSnippet;
+
+  const LetterExample({
+    required this.exampleNumber,
+    required this.assetPath,
+    required this.surahNumber,
+    required this.surahNameArabic,
+    required this.ayahNumber,
+    required this.targetWord,
+    required this.ayahSnippet,
+  });
+
+  /// Reference label such as 'سورة البقرة • آية 21'.
+  String get referenceLabel => 'سورة $surahNameArabic • آية $ayahNumber';
+}
+
 class LetterHaraka {
   final LetterHarakaType type;
   final String nameArabic;
@@ -64,12 +88,7 @@ class ArabicLetter {
   /// مسار ملف التعريف الصوتي للحرف (متوافق مع المشغل)
   String get assetPath => nameAssetPath;
 
-  int getExampleCountForHaraka(LetterHarakaType type) {
-    if (number == 21 && type == LetterHarakaType.fatha) {
-      return 5;
-    }
-    return 4;
-  }
+  int getExampleCountForHaraka(LetterHarakaType type) => 4;
 
   String getHarakaSymbol(LetterHarakaType type) {
     switch (type) {

@@ -13,6 +13,7 @@ import '../widgets/volume_control.dart';
 import '../widgets/playback_speed_control.dart';
 import '../widgets/verse_display_widget.dart';
 import '../widgets/letter_repetition_display_widget.dart';
+import '../../arabic_alphabet/widgets/highlighted_ayah_snippet.dart';
 
 class PlayerScreen extends ConsumerStatefulWidget {
   const PlayerScreen({super.key});
@@ -234,9 +235,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     bool isHifz,
     MemorizationPlaybackState memState,
   ) {
+    final isExampleWithSnippet =
+        !isHifz && track.isExample && track.ayahSnippet != null;
     return Container(
-      width: 200,
-      height: 200,
+      width: isExampleWithSnippet ? double.infinity : 200,
+      constraints: const BoxConstraints(minHeight: 200),
+      margin: isExampleWithSnippet
+          ? const EdgeInsets.symmetric(horizontal: 32)
+          : EdgeInsets.zero,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(24),
         gradient: LinearGradient(
@@ -292,6 +299,36 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                 fontSize: 16,
               ),
             ),
+          ] else if (isExampleWithSnippet) ...[
+            Text(
+              'مثال قرآني • ${track.harakaName ?? ''}',
+              style: TextStyle(
+                color: AppColors.accentLight,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 12),
+            HighlightedAyahSnippet(
+              ayahSnippet: track.ayahSnippet!,
+              targetWord: track.exampleWord,
+              fontSize: 26,
+              baseColor: Colors.white.withValues(alpha: 0.9),
+            ),
+            if (track.exampleReference != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppColors.accent.withValues(alpha: 0.2),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  track.exampleReference!,
+                  style: TextStyle(color: AppColors.accentLight, fontSize: 13),
+                ),
+              ),
+            ],
           ] else ...[
             if (!track.isSurah)
               Text(
@@ -305,9 +342,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             const SizedBox(height: 8),
             Text(
               track.surahNameArabic,
+              textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Colors.white,
-                fontSize: 36,
+                fontSize: 32,
                 fontWeight: FontWeight.bold,
                 fontFamily: 'Amiri',
               ),
@@ -357,7 +395,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            track.reciterName,
+            track.isExample && track.exampleReference != null
+                ? track.exampleReference!
+                : track.reciterName,
             style: TextStyle(color: AppColors.accentLight, fontSize: 16),
             textAlign: TextAlign.center,
           ),

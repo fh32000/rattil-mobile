@@ -6,9 +6,11 @@ import '../../../data/models/arabic_letter.dart';
 import '../../../data/models/audio_track.dart';
 import '../../../data/models/memorization_settings.dart';
 import '../../../data/sources/arabic_alphabet_data.dart';
+import '../../../data/sources/arabic_alphabet_examples.dart';
 import '../../player/providers/audio_provider.dart';
 import '../../player/widgets/letter_repetition_display_widget.dart';
 import '../../player/widgets/mini_player.dart';
+import '../widgets/highlighted_ayah_snippet.dart';
 
 class LetterDetailScreen extends ConsumerStatefulWidget {
   final int letterNumber;
@@ -51,13 +53,16 @@ class _LetterDetailScreenState extends ConsumerState<LetterDetailScreen> {
     }
   }
 
-  void _syncCurrentNumberFromTrack() {
-    final track = ref.read(currentTrackProvider).valueOrNull;
-    if (track == null || !track.isLetter) return;
-    final letterNum = track.surahNumber > 0
-        ? track.surahNumber
-        : LetterRepetitionDisplayWidget.resolveLetterNumber(track);
-    if (letterNum != null && letterNum >= 1 && letterNum <= 28 && letterNum != _currentNumber) {
+  void _onCurrentTrackChanged(AudioTrack? previous, AudioTrack? next) {
+    if (next == null || !next.isLetter) return;
+    if (previous?.id == next.id) return;
+    final letterNum = next.surahNumber > 0
+        ? next.surahNumber
+        : LetterRepetitionDisplayWidget.resolveLetterNumber(next);
+    if (letterNum != null &&
+        letterNum >= 1 &&
+        letterNum <= 28 &&
+        letterNum != _currentNumber) {
       setState(() {
         _currentNumber = letterNum;
       });
@@ -97,8 +102,10 @@ class _LetterDetailScreenState extends ConsumerState<LetterDetailScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Auto-sync displayed letter when playback advances
-    _syncCurrentNumberFromTrack();
+    // Auto-sync displayed letter only when the active track changes
+    ref.listen<AsyncValue<AudioTrack?>>(currentTrackProvider, (prev, next) {
+      _onCurrentTrackChanged(prev?.valueOrNull, next.valueOrNull);
+    });
 
     final letter = _letter;
     if (letter == null) {
@@ -418,17 +425,55 @@ class _LetterDetailScreenState extends ConsumerState<LetterDetailScreen> {
                     color: AppColors.accentLight,
                   ),
                   const SizedBox(width: 6),
-                  Text(
-                    _formatCurrentSegmentLabel(currentTrack),
-                    style: const TextStyle(
-                      color: AppColors.accentLight,
-                      fontSize: 12,
-                      fontWeight: FontWeight.bold,
+                  Flexible(
+                    child: Text(
+                      _formatCurrentSegmentLabel(currentTrack),
+                      style: const TextStyle(
+                        color: AppColors.accentLight,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                     ),
                   ),
                 ],
               ),
             ),
+            if (currentTrack.isExample && currentTrack.ayahSnippet != null) ...[
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.white.withValues(alpha: 0.04),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: AppColors.accent.withValues(alpha: 0.22),
+                  ),
+                ),
+                child: Column(
+                  children: [
+                    HighlightedAyahSnippet(
+                      ayahSnippet: currentTrack.ayahSnippet!,
+                      targetWord: currentTrack.exampleWord,
+                      fontSize: 20,
+                      baseColor: Colors.white.withValues(alpha: 0.85),
+                    ),
+                    if (currentTrack.exampleReference != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        currentTrack.exampleReference!,
+                        style: TextStyle(
+                          color: AppColors.accentLight.withValues(alpha: 0.85),
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
           ],
           const SizedBox(height: 16),
           Row(
@@ -624,43 +669,158 @@ class _LetterDetailScreenState extends ConsumerState<LetterDetailScreen> {
                   ],
                 ),
                 const SizedBox(height: 12),
-                // Chips for Definition and multiple Examples
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    _buildSegmentChip(
-                      label: 'التعريف',
-                      isActive: isHarakaActive && (currentTrack?.isHarakaDefinition ?? false),
-                      color: color,
-                      onTap: () => _togglePlay(
-                        harakaType: h.type,
-                        startIndex: 1, // index 1 is definition
-                      ),
-                    ),
-                    ...List.generate(h.exampleCount, (exIndex) {
-                      final exNum = exIndex + 1;
-                      final isExActive = isHarakaActive &&
-                          (currentTrack?.isExample ?? false) &&
-                          currentTrack?.exampleNumber == exNum;
-                      final targetIndex = exNum * 2;
-                      return _buildSegmentChip(
-                        label: 'مثال $exNum',
-                        isActive: isExActive,
-                        color: color,
-                        onTap: () => _togglePlay(
-                          harakaType: h.type,
-                          startIndex: targetIndex,
-                        ),
-                      );
-                    }),
-                  ],
+                // Definition chip + Quranic example rows with Surah/Ayah/Snippet
+                _buildSegmentChip(
+                  label: 'التعريف',
+                  isActive: isHarakaActive && (currentTrack?.isHarakaDefinition ?? false),
+                  color: color,
+                  onTap: () => _togglePlay(
+                    harakaType: h.type,
+                    startIndex: 1, // index 1 is definition
+                  ),
                 ),
+                const SizedBox(height: 10),
+                ...List.generate(h.exampleCount, (exIndex) {
+                  final exNum = exIndex + 1;
+                  final isExActive = isHarakaActive &&
+                      (currentTrack?.isExample ?? false) &&
+                      currentTrack?.exampleNumber == exNum;
+                  final targetIndex = exNum * 2;
+                  final meta = ArabicAlphabetExamples.getExample(
+                    letter.number,
+                    h.type,
+                    exNum,
+                  );
+                  return _buildExampleTile(
+                    context: context,
+                    exNum: exNum,
+                    meta: meta,
+                    isActive: isExActive,
+                    color: color,
+                    onTap: () => _togglePlay(
+                      harakaType: h.type,
+                      startIndex: targetIndex,
+                    ),
+                  );
+                }),
               ],
             ),
           );
         }),
       ],
+    );
+  }
+
+  Widget _buildExampleTile({
+    required BuildContext context,
+    required int exNum,
+    required LetterExample? meta,
+    required bool isActive,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 200),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: isActive
+                ? AppColors.accent.withValues(alpha: 0.14)
+                : Colors.white.withValues(alpha: 0.04),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isActive
+                  ? AppColors.accent
+                  : Colors.white.withValues(alpha: 0.08),
+              width: isActive ? 1.5 : 1,
+            ),
+          ),
+          child: Row(
+            textDirection: TextDirection.rtl,
+            children: [
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: isActive
+                      ? AppColors.accent
+                      : color.withValues(alpha: 0.18),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Center(
+                  child: isActive
+                      ? const Icon(
+                          Icons.volume_up_rounded,
+                          size: 16,
+                          color: Colors.black,
+                        )
+                      : Text(
+                          '$exNum',
+                          style: TextStyle(
+                            color: color,
+                            fontWeight: FontWeight.bold,
+                            fontSize: 13,
+                          ),
+                        ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: meta == null
+                    ? Text(
+                        'مثال $exNum',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      )
+                    : Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          HighlightedAyahSnippet(
+                            ayahSnippet: meta.ayahSnippet,
+                            targetWord: meta.targetWord,
+                            fontSize: 17,
+                            textAlign: TextAlign.right,
+                            baseColor: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.85,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            meta.referenceLabel,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: isActive
+                                  ? AppColors.accentLight
+                                  : theme.colorScheme.onSurface.withValues(
+                                      alpha: 0.55,
+                                    ),
+                              fontWeight: isActive
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+              Icon(
+                isActive ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                size: 20,
+                color: isActive
+                    ? AppColors.accentLight
+                    : Colors.white.withValues(alpha: 0.45),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -942,8 +1102,9 @@ class _LetterDetailScreenState extends ConsumerState<LetterDetailScreen> {
       return 'تعريف حركة ${track.harakaName ?? ''}';
     }
     if (track.isExample) {
+      final word = track.exampleWord != null ? ' • ${track.exampleWord}' : '';
       final exNum = track.exampleNumber != null ? ' ${track.exampleNumber}' : '';
-      return '${track.harakaName ?? ''} • مثال قرآني$exNum';
+      return '${track.harakaName ?? ''} • مثال$exNum$word';
     }
     if (track.isTransition) {
       return 'انتقال: مثال آخر';

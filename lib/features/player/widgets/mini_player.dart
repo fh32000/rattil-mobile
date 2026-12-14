@@ -158,6 +158,9 @@ class MiniPlayer extends ConsumerWidget {
                                             : '$label ${memState.currentVerse > 0 ? memState.currentVerse : memState.currentAyah} من ${memState.totalAyahs}');
                                     return '$ayahText  ·  ${formatDuration(position)}  ${memState.phase == HifzPhase.reciting ? '🔊' : '👂'}';
                                   }
+                                  if (track.isExample && track.exampleReference != null) {
+                                    return '${track.exampleReference}  ·  ${formatDuration(position)}';
+                                  }
                                   final pname = playlistNameAsync.valueOrNull;
                                   final source = pname != null
                                       ? 'قائمة التشغيل: $pname'

@@ -14,6 +14,11 @@ class AudioTrack {
   final String? harakaName; // e.g. 'السكون', 'الفتحة', 'الكسرة', 'الضمة'
   final String? segmentKind; // 'name', 'definition', 'transition', 'example'
   final int? exampleNumber; // 1, 2, 3...
+  final String? exampleWord;
+  final String? ayahSnippet;
+  final String? exampleSurahName;
+  final int? exampleSurahNumber;
+  final int? exampleAyahNumber;
 
   const AudioTrack({
     required this.id,
@@ -31,6 +36,11 @@ class AudioTrack {
     this.harakaName,
     this.segmentKind,
     this.exampleNumber,
+    this.exampleWord,
+    this.ayahSnippet,
+    this.exampleSurahName,
+    this.exampleSurahNumber,
+    this.exampleAyahNumber,
   });
 
   bool get isSurah => trackType == 'surah';
@@ -45,6 +55,12 @@ class AudioTrack {
   bool get isHarakaDefinition => segmentKind == 'definition';
   bool get isTransition => segmentKind == 'transition';
   bool get isExample => segmentKind == 'example';
+
+  /// Formatted Surah and Ayah reference for letter examples.
+  String? get exampleReference =>
+      exampleSurahName != null && exampleAyahNumber != null
+          ? 'سورة $exampleSurahName • آية $exampleAyahNumber'
+          : null;
 
   String get displayName {
     if (isAyah && ayahNumber != null) {
