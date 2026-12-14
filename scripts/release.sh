@@ -28,6 +28,7 @@ SPECIFIED_VERSION=""
 SPECIFIED_BUILD=""
 BUMP_TYPE=""
 RELEASE_MESSAGE=""
+TARGET_TRACK="production"
 
 show_help() {
   echo -e "${BLUE}ورتِّله (Rattil) — Cloud Release Manager${NC}"
@@ -36,6 +37,11 @@ show_help() {
   echo "Options:"
   echo "  -v, --version <X.Y.Z>   Explicit version name (e.g. 1.0.19)"
   echo "  -b, --build <NUM>       Explicit build number (e.g. 7)"
+  echo "  --track <TRACK>         Target Play track: production, alpha, beta, internal (default: production)"
+  echo "  --alpha                 Shorthand for --track alpha"
+  echo "  --beta                  Shorthand for --track beta"
+  echo "  --internal              Shorthand for --track internal"
+  echo "  --production            Shorthand for --track production"
   echo "  --patch                 Increment patch version (e.g. 1.0.18 -> 1.0.19) and increment build"
   echo "  --minor                 Increment minor version (e.g. 1.0.18 -> 1.1.0) and increment build"
   echo "  --major                 Increment major version (e.g. 1.0.18 -> 2.0.0) and increment build"
@@ -50,7 +56,8 @@ show_help() {
   echo ""
   echo "Examples:"
   echo "  bash scripts/release.sh                        # Interactive mode"
-  echo "  bash scripts/release.sh --patch -y             # Automatic patch bump & push"
+  echo "  bash scripts/release.sh --patch -y             # Automatic patch bump & push to production"
+  echo "  bash scripts/release.sh --alpha --patch -y     # Automatic patch bump & push to alpha"
   echo "  bash scripts/release.sh --version 1.0.19 -b 7  # Specific version & build"
   exit 0
 }
@@ -67,6 +74,26 @@ while [[ $# -gt 0 ]]; do
     -b|--build)
       SPECIFIED_BUILD="$2"
       shift 2
+      ;;
+    --track)
+      TARGET_TRACK="$2"
+      shift 2
+      ;;
+    --alpha)
+      TARGET_TRACK="alpha"
+      shift
+      ;;
+    --beta)
+      TARGET_TRACK="beta"
+      shift
+      ;;
+    --internal)
+      TARGET_TRACK="internal"
+      shift
+      ;;
+    --production)
+      TARGET_TRACK="production"
+      shift
       ;;
     --patch)
       BUMP_TYPE="patch"
@@ -193,6 +220,30 @@ if [ -z "$TARGET_VERSION" ] || [ -z "$TARGET_BUILD" ]; then
   fi
 fi
 
+# Validate track
+case "$TARGET_TRACK" in
+  production|alpha|beta|internal) ;;
+  *)
+    echo -e "${RED}❌ Error: Track must be one of: production, alpha, beta, internal (got: '$TARGET_TRACK')${NC}"
+    exit 1
+    ;;
+esac
+
+# Fetch remote tags and guard against reusing an existing tag/build number
+git fetch origin --tags --quiet 2>/dev/null || true
+if command -v python3 >/dev/null 2>&1 && [ -f ".github/scripts/resolve_next_version.py" ]; then
+  MAX_TAG_BUILD=$(python3 -c '
+import sys
+sys.path.insert(0, ".github/scripts")
+import resolve_next_version as rnv
+builds = [b for t in rnv.get_existing_tags() for _, b in [rnv.parse_tag_version_and_build(t)] if b is not None]
+print(max(builds, default=0))
+' 2>/dev/null || echo "0")
+  if [ "$TARGET_BUILD" -le "${MAX_TAG_BUILD:-0}" ] && [ -z "$SPECIFIED_BUILD" ]; then
+    TARGET_BUILD=$((MAX_TAG_BUILD + 1))
+  fi
+fi
+
 # Validate inputs
 if ! [[ "$TARGET_BUILD" =~ ^[0-9]+$ ]]; then
   echo -e "${RED}❌ Error: Build number must be an integer, got: '$TARGET_BUILD'${NC}"
@@ -205,12 +256,17 @@ if ! [[ "$TARGET_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+.*$ ]]; then
 fi
 
 DATE_STAMP=$(date +"%d-%m-%Y")
-TAG_NAME="v${TARGET_VERSION}"
-
-# Check if tag already exists in local or remote repository
-if git rev-parse "$TAG_NAME" >/dev/null 2>&1 || git ls-remote --tags origin "$TAG_NAME" 2>/dev/null | grep -q "$TAG_NAME"; then
-  # If vX.Y.Z already exists, distinguish with build number tag
-  TAG_NAME="v${TARGET_VERSION}+${TARGET_BUILD}"
+if [ "$TARGET_TRACK" == "production" ]; then
+  TAG_NAME="v${TARGET_VERSION}"
+  if git rev-parse "$TAG_NAME" >/dev/null 2>&1 || git ls-remote --tags origin "$TAG_NAME" 2>/dev/null | grep -q "$TAG_NAME"; then
+    TAG_NAME="v${TARGET_VERSION}+${TARGET_BUILD}"
+  fi
+else
+  TAG_NAME="v${TARGET_VERSION}-${TARGET_TRACK}.${TARGET_BUILD}"
+  if git rev-parse "$TAG_NAME" >/dev/null 2>&1 || git ls-remote --tags origin "$TAG_NAME" 2>/dev/null | grep -q "$TAG_NAME"; then
+    TARGET_BUILD=$((TARGET_BUILD + 1))
+    TAG_NAME="v${TARGET_VERSION}-${TARGET_TRACK}.${TARGET_BUILD}"
+  fi
 fi
 
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
@@ -218,6 +274,7 @@ CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
 echo ""
 echo -e "${CYAN}----------------------------------------------------------------${NC}"
 echo -e "📦 Target Version    : ${GREEN}v${TARGET_VERSION}+${TARGET_BUILD}${NC}"
+echo -e "🎯 Target Play Track : ${GREEN}${TARGET_TRACK}${NC}"
 echo -e "🏷️  Release Tag      : ${GREEN}${TAG_NAME}${NC}"
 echo -e "📅 Release Date     : ${BLUE}${DATE_STAMP}${NC}"
 echo -e "🌿 Target Branch    : ${CYAN}main${NC} (Current: ${YELLOW}${CURRENT_BRANCH}${NC})"

@@ -62,11 +62,11 @@ jobs:
         with:
           size: 4G
 
-      # 1. Checkout repository source code
+      # 1. Checkout repository source code (full history/tags for version collision check)
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
 
       # 2. Setup Java 17 for Android Gradle build
       - name: Setup Java JDK
@@ -186,6 +186,112 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      # 8.5 Check Play Store Secret Availability & Prepare Credentials (before version resolution)
+      - name: Check Play Store Secret
+        id: play_secret_check
+        env:
+          SECRET_GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          VAR_GS: ${{ vars.GOOGLE_SERVICES_JSON }}
+          SECRET_PSK: ${{ secrets.PLAY_STORE_JSON_KEY }}
+          VAR_PSK: ${{ vars.PLAY_STORE_JSON_KEY }}
+        run: |
+          CANDIDATE_SECRET="${SECRET_GS:-${VAR_GS:-${SECRET_PSK:-${VAR_PSK}}}}"
+          if [ -z "$CANDIDATE_SECRET" ]; then
+            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
+            echo "❌ Error: Neither GOOGLE_SERVICES_JSON nor PLAY_STORE_JSON_KEY is configured in GitHub Secrets / Variables."
+            exit 1
+          fi
+
+          # Handle potential base64 encoding:
+          KEY_CONTENT="$CANDIDATE_SECRET"
+          if ! echo "$KEY_CONTENT" | grep -q '{'; then
+            DECODED=$(echo "$CANDIDATE_SECRET" | base64 -d 2>/dev/null || true)
+            if echo "$DECODED" | grep -q '{'; then
+              echo "ℹ️ Secret was base64 encoded. Decoded successfully."
+              KEY_CONTENT="$DECODED"
+            fi
+          fi
+
+          # Validate JSON structure:
+          if ! echo "$KEY_CONTENT" | jq . >/dev/null 2>&1; then
+            echo "❌ Error: The secret value in GOOGLE_SERVICES_JSON / PLAY_STORE_JSON_KEY is not valid JSON!"
+            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+          # Validate if this is a Google Cloud Service Account (required for Google Play Developer API):
+          CLIENT_EMAIL=$(echo "$KEY_CONTENT" | jq -r '.client_email // empty')
+          PRIVATE_KEY=$(echo "$KEY_CONTENT" | jq -r '.private_key // empty')
+          KEY_TYPE=$(echo "$KEY_CONTENT" | jq -r '.type // empty')
+
+          if [ -z "$PRIVATE_KEY" ] || [ -z "$CLIENT_EMAIL" ]; then
+            echo "⚠️ Warning: The JSON provided in GOOGLE_SERVICES_JSON does not contain 'client_email' or 'private_key'."
+            if echo "$KEY_CONTENT" | grep -q '"project_info"'; then
+              echo "❌ Error: The JSON provided is a Firebase client 'google-services.json' config, NOT a Google Cloud / Google Play Developer API Service Account Key!"
+              echo "👉 Google Play Console upload requires a Service Account JSON private key created in Google Cloud Console / Play Console with Play Developer permissions."
+            fi
+            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
+            exit 1
+          fi
+
+          MASKED_EMAIL=$(echo "$CLIENT_EMAIL" | sed 's/^\(.\{3\}\).*\(@.*\)$/\1***\2/')
+          echo "✅ Detected valid Google Play Service Account: $MASKED_EMAIL (type: $KEY_TYPE)"
+
+          # Save service account file securely for version lookup & r0adkll/upload-google-play:
+          echo "$KEY_CONTENT" > "$GITHUB_WORKSPACE/service_account.json"
+          chmod 600 "$GITHUB_WORKSPACE/service_account.json"
+          echo "HAS_PLAY_SECRET=true" >> $GITHUB_OUTPUT
+
+      # 8.6 Resolve Track & Auto-Increment Version if Needed (prevents duplicate Play Store versionCode)
+      - name: Resolve Track & Auto-Bump Version
+        id: resolve_version
+        run: |
+          python3 .github/scripts/resolve_next_version.py \
+            --pubspec pubspec.yaml \
+            --constants lib/core/constants/app_constants.dart \
+            --service-account "$GITHUB_WORKSPACE/service_account.json" \
+            --package-name woostore.dev.rattil \
+            --explicit-build "${{ github.event.inputs.build_number }}" \
+            --ref-name "${{ github.ref_name }}" \
+            --ref-type "${{ github.ref_type }}" \
+            --github-output "$GITHUB_OUTPUT"
+
+          INPUT_TRACK="${{ github.event.inputs.track }}"
+          if [ -n "$INPUT_TRACK" ]; then
+            TARGET_TRACK="$INPUT_TRACK"
+          elif [[ "${{ github.ref_name }}" == *-alpha* ]]; then
+            TARGET_TRACK="alpha"
+          elif [[ "${{ github.ref_name }}" == *-beta* ]]; then
+            TARGET_TRACK="beta"
+          elif [[ "${{ github.ref_name }}" == *-internal* ]]; then
+            TARGET_TRACK="internal"
+          else
+            TARGET_TRACK="production"
+          fi
+
+          RELEASE_STATUS="${{ github.event.inputs.status || 'completed' }}"
+          IS_PRERELEASE="false"
+          if [ "$TARGET_TRACK" != "production" ]; then
+            IS_PRERELEASE="true"
+          fi
+
+          echo "TARGET_TRACK=$TARGET_TRACK" >> $GITHUB_OUTPUT
+          echo "RELEASE_STATUS=$RELEASE_STATUS" >> $GITHUB_OUTPUT
+          echo "IS_PRERELEASE=$IS_PRERELEASE" >> $GITHUB_OUTPUT
+          echo "🎯 Resolved Target Track: $TARGET_TRACK (Status: $RELEASE_STATUS, Prerelease: $IS_PRERELEASE)"
+
+      # 8.7 Persist Auto-Bumped Version to Repository Branch
+      - name: Commit Auto-Bumped Version
+        if: steps.resolve_version.outputs.DID_AUTO_BUMP == 'true' && github.ref_type == 'branch'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add pubspec.yaml lib/core/constants/app_constants.dart
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): auto-bump version to v${{ steps.resolve_version.outputs.VERSION_NAME }}+${{ steps.resolve_version.outputs.BUILD_NUMBER }} [skip ci]"
+            git push origin "HEAD:${{ github.ref_name }}" || echo "⚠️ Warning: could not push auto-bump commit back to ${{ github.ref_name }}"
+          fi
+
       # 9. Run Unit & Widget Tests
       - name: Run Test Suite
         run: flutter test
@@ -194,24 +300,11 @@ jobs:
       - name: Build Android App Bundle (AAB) & APK
         id: build_app
         run: |
-          VERSION_LINE=$(grep '^version:' pubspec.yaml | sed 's/version: //')
-          VERSION_NAME=$(echo "$VERSION_LINE" | cut -d'+' -f1 | tr -d '[:space:]')
-          DEFAULT_BUILD=$(echo "$VERSION_LINE" | cut -d'+' -f2 | tr -d '[:space:]')
+          VERSION_NAME="${{ steps.resolve_version.outputs.VERSION_NAME }}"
+          BUILD_NUM="${{ steps.resolve_version.outputs.BUILD_NUMBER }}"
+          TARGET_TRACK="${{ steps.resolve_version.outputs.TARGET_TRACK }}"
+          RELEASE_STATUS="${{ steps.resolve_version.outputs.RELEASE_STATUS }}"
 
-          BUILD_NUM="${{ github.event.inputs.build_number }}"
-          if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM="$DEFAULT_BUILD"
-          fi
-
-          echo "VERSION_NAME=$VERSION_NAME" >> $GITHUB_OUTPUT
-          echo "BUILD_NUMBER=$BUILD_NUM" >> $GITHUB_OUTPUT
-
-          # Determine target Google Play track and status (default to production for tagged releases):
-          TARGET_TRACK="${{ github.event.inputs.track || 'production' }}"
-          RELEASE_STATUS="${{ github.event.inputs.status || 'completed' }}"
-
-          echo "TARGET_TRACK=$TARGET_TRACK" >> $GITHUB_OUTPUT
-          echo "RELEASE_STATUS=$RELEASE_STATUS" >> $GITHUB_OUTPUT
           echo "🎯 Target Google Play Track: $TARGET_TRACK (Status: $RELEASE_STATUS)"
           echo "🚀 Building rattil v$VERSION_NAME+$BUILD_NUM"
 
@@ -298,69 +391,13 @@ jobs:
       - name: Upload Artifacts to GitHub Run
         uses: actions/upload-artifact@v4
         with:
-          name: rattil-v${{ steps.build_app.outputs.VERSION_NAME }}-build${{ steps.build_app.outputs.BUILD_NUMBER }}-release
+          name: rattil-v${{ steps.resolve_version.outputs.VERSION_NAME }}-build${{ steps.resolve_version.outputs.BUILD_NUMBER }}-${{ steps.resolve_version.outputs.TARGET_TRACK }}
           path: |
             build/app/outputs/bundle/release/app-release.aab
             build/app/outputs/bundle/release/app-release.aab.sha256
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/flutter-apk/app-release.apk.sha256
           retention-days: 30
-
-      # 11.5 Check Play Store Secret Availability & Prepare Credentials
-      - name: Check Play Store Secret
-        id: play_secret_check
-        env:
-          SECRET_GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
-          VAR_GS: ${{ vars.GOOGLE_SERVICES_JSON }}
-          SECRET_PSK: ${{ secrets.PLAY_STORE_JSON_KEY }}
-          VAR_PSK: ${{ vars.PLAY_STORE_JSON_KEY }}
-        run: |
-          CANDIDATE_SECRET="${SECRET_GS:-${VAR_GS:-${SECRET_PSK:-${VAR_PSK}}}}"
-          if [ -z "$CANDIDATE_SECRET" ]; then
-            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
-            echo "❌ Error: Neither GOOGLE_SERVICES_JSON nor PLAY_STORE_JSON_KEY is configured in GitHub Secrets / Variables."
-            exit 1
-          fi
-
-          # Handle potential base64 encoding:
-          KEY_CONTENT="$CANDIDATE_SECRET"
-          if ! echo "$KEY_CONTENT" | grep -q '{'; then
-            DECODED=$(echo "$CANDIDATE_SECRET" | base64 -d 2>/dev/null || true)
-            if echo "$DECODED" | grep -q '{'; then
-              echo "ℹ️ Secret was base64 encoded. Decoded successfully."
-              KEY_CONTENT="$DECODED"
-            fi
-          fi
-
-          # Validate JSON structure:
-          if ! echo "$KEY_CONTENT" | jq . >/dev/null 2>&1; then
-            echo "❌ Error: The secret value in GOOGLE_SERVICES_JSON / PLAY_STORE_JSON_KEY is not valid JSON!"
-            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
-            exit 1
-          fi
-
-          # Validate if this is a Google Cloud Service Account (required for Google Play Developer API):
-          CLIENT_EMAIL=$(echo "$KEY_CONTENT" | jq -r '.client_email // empty')
-          PRIVATE_KEY=$(echo "$KEY_CONTENT" | jq -r '.private_key // empty')
-          KEY_TYPE=$(echo "$KEY_CONTENT" | jq -r '.type // empty')
-
-          if [ -z "$PRIVATE_KEY" ] || [ -z "$CLIENT_EMAIL" ]; then
-            echo "⚠️ Warning: The JSON provided in GOOGLE_SERVICES_JSON does not contain 'client_email' or 'private_key'."
-            if echo "$KEY_CONTENT" | grep -q '"project_info"'; then
-              echo "❌ Error: The JSON provided is a Firebase client 'google-services.json' config, NOT a Google Cloud / Google Play Developer API Service Account Key!"
-              echo "👉 Google Play Console upload requires a Service Account JSON private key created in Google Cloud Console / Play Console with Play Developer permissions."
-            fi
-            echo "HAS_PLAY_SECRET=false" >> $GITHUB_OUTPUT
-            exit 1
-          fi
-
-          MASKED_EMAIL=$(echo "$CLIENT_EMAIL" | sed 's/^\(.\{3\}\).*\(@.*\)$/\1***\2/')
-          echo "✅ Detected valid Google Play Service Account: $MASKED_EMAIL (type: $KEY_TYPE)"
-
-          # Save service account file securely for r0adkll/upload-google-play:
-          echo "$KEY_CONTENT" > "$GITHUB_WORKSPACE/service_account.json"
-          chmod 600 "$GITHUB_WORKSPACE/service_account.json"
-          echo "HAS_PLAY_SECRET=true" >> $GITHUB_OUTPUT
 
       # 12. Deploy to Google Play Console
       - name: Deploy to Google Play Console
@@ -372,8 +409,8 @@ jobs:
           serviceAccountJson: service_account.json
           packageName: woostore.dev.rattil
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
-          track: ${{ steps.build_app.outputs.TARGET_TRACK }}
-          status: ${{ steps.build_app.outputs.RELEASE_STATUS }}
+          track: ${{ steps.resolve_version.outputs.TARGET_TRACK }}
+          status: ${{ steps.resolve_version.outputs.RELEASE_STATUS }}
           whatsNewDirectory: distribution/whatsnew
 
       # 13. Wait before retry (if Google Play experienced transient 503 error)
@@ -393,8 +430,8 @@ jobs:
           serviceAccountJson: service_account.json
           packageName: woostore.dev.rattil
           releaseFiles: build/app/outputs/bundle/release/app-release.aab
-          track: ${{ steps.build_app.outputs.TARGET_TRACK }}
-          status: ${{ steps.build_app.outputs.RELEASE_STATUS }}
+          track: ${{ steps.resolve_version.outputs.TARGET_TRACK }}
+          status: ${{ steps.resolve_version.outputs.RELEASE_STATUS }}
           whatsNewDirectory: distribution/whatsnew
 
       # 15. Verify Google Play Deployment
@@ -422,9 +459,9 @@ jobs:
             build/app/outputs/bundle/release/app-release.aab.sha256
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/flutter-apk/app-release.apk.sha256
-          name: Release v${{ steps.build_app.outputs.VERSION_NAME }} (Build ${{ steps.build_app.outputs.BUILD_NUMBER }})
+          name: Release v${{ steps.resolve_version.outputs.VERSION_NAME }} (Build ${{ steps.resolve_version.outputs.BUILD_NUMBER }}) [${{ steps.resolve_version.outputs.TARGET_TRACK }}]
           generate_release_notes: true
           draft: false
-          prerelease: false
+          prerelease: ${{ steps.resolve_version.outputs.IS_PRERELEASE == 'true' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
