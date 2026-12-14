@@ -1,3 +1,4 @@
 New release update:
-- Comprehensive cloud release improvements and performance optimizations.
-- App signing stabilization and general bug fixes.
+- Corrected and verified Arabic letter and diacritic audio examples against the Quranic text.
+- Added Quranic ayah snippets, surah/ayah references, and highlighted active words in letter details and player screens.
+- Fixed mini-player route sync and repetition display alignment.
