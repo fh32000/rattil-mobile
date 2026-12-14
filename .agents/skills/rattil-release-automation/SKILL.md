@@ -20,10 +20,16 @@ This skill guides AI agents through the complete, safe, and automated release li
    - Keystore resolution in `android/app/build.gradle.kts` automatically handles both `rootProject` and `project` relative paths.
 2. **Cloud CI/CD First (GitHub Actions)**:
    - Primary release mechanism is GitHub Actions triggered by annotated Git tags (`v*`) or manual `workflow_dispatch`.
+   - Track tag conventions:
+     - `v<version>` → **production**
+     - `v<version>-alpha.<build>` → **alpha**
+     - `v<version>-beta.<build>` → **beta**
+     - `v<version>-internal.<build>` → **internal**
    - Workflow file: `.github/workflows/google_play_release.yml`.
+   - **Auto-Increment Guard**: Before every build, `.github/scripts/resolve_next_version.py` queries Google Play Developer API and Git tags. If `pubspec.yaml`'s build number is `<=` the highest uploaded Play Store `versionCode` (or tag build), CI automatically increments the patch version and build number (and commits `[skip ci]` on branch runs) so duplicate versions are never uploaded.
    - Releases produce both **AAB** (for Google Play Console) and **APK** (for direct GitHub Releases).
 3. **Automated Release Runner**:
-   - `scripts/release.sh`: Handles version bumping, tag generation, gitflow merges, and pushing to remote.
+   - `scripts/release.sh`: Handles version bumping, track selection (`--alpha`, `--beta`, `--internal`, `--production`), tag generation, gitflow merges, and pushing to remote. Always bump at least `--patch` or `--build-only` whenever releasing new edits.
 
 ---
 
