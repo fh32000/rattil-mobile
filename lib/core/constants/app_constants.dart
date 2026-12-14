@@ -3,8 +3,8 @@ class AppConstants {
 
   static const String appName = 'ورتِّله';
   static const String appNameEn = 'Warattilhu';
-  static const String appVersion = '1.0.23';
-  static const String appReleaseDate = '05-11-2026';
+  static const String appVersion = '1.0.24';
+  static const String appReleaseDate = '14-12-2026';
   static const String appDescription =
       'تطبيق ورتِّله للاستماع إلى تلاوات القرآن الكريم';
 

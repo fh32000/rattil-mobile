@@ -4,6 +4,7 @@ import '../../../data/models/arabic_letter.dart';
 import '../../../data/models/audio_track.dart';
 import '../../../data/models/memorization_settings.dart';
 import '../../../data/sources/arabic_alphabet_data.dart';
+import '../../arabic_alphabet/widgets/highlighted_ayah_snippet.dart';
 
 /// Displays the current Arabic letter and its active diacritic movement
 /// for the letter repetition mode in the full player screen.
@@ -194,6 +195,7 @@ class LetterRepetitionDisplayWidget extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         // Giant letter with diacritic
+        const SizedBox(height: 8),
         AnimatedSwitcher(
           duration: const Duration(milliseconds: 300),
           child: KeyedSubtree(
@@ -205,7 +207,7 @@ class LetterRepetitionDisplayWidget extends StatelessWidget {
                 fontSize: 80,
                 fontWeight: FontWeight.bold,
                 color: AppColors.accentLight,
-                height: 1.1,
+                height: 1.35,
               ),
             ),
           ),
@@ -227,6 +229,42 @@ class LetterRepetitionDisplayWidget extends StatelessWidget {
             ),
           ),
         ),
+        if (track.isExample && track.ayahSnippet != null) ...[
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.22),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: AppColors.accent.withValues(alpha: 0.25),
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                HighlightedAyahSnippet(
+                  ayahSnippet: track.ayahSnippet!,
+                  targetWord: track.exampleWord,
+                  fontSize: 22,
+                  baseColor: Colors.white.withValues(alpha: 0.88),
+                ),
+                if (track.exampleReference != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    track.exampleReference!,
+                    style: TextStyle(
+                      color: AppColors.accentLight.withValues(alpha: 0.9),
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
         const SizedBox(height: 16),
         // 5 Interactive diacritic chips
         Row(

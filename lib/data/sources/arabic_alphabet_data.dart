@@ -1,5 +1,6 @@
 import '../models/arabic_letter.dart';
 import '../models/audio_track.dart';
+import 'arabic_alphabet_examples.dart';
 
 class ArabicAlphabetData {
   ArabicAlphabetData._();
@@ -335,10 +336,17 @@ class ArabicAlphabetData {
       }
 
       // Quranic Example
+      final meta = ArabicAlphabetExamples.getExample(
+        letter.number,
+        harakaType,
+        exNum,
+      );
       tracks.add(AudioTrack(
         id: 'letter_${numStr}_${harakaType.folderName}_ex_$exNum',
         surahNumber: letter.number,
-        surahNameArabic: '${letter.name} - مثال $exNum (${haraka.symbol})',
+        surahNameArabic: meta != null
+            ? '${letter.name} - ${meta.targetWord} (${haraka.symbol})'
+            : '${letter.name} - مثال $exNum (${haraka.symbol})',
         surahNameEnglish: letter.nameEnglish,
         reciterName: 'مخارج الحروف',
         assetPath: haraka.exampleAssetPaths[i],
@@ -348,6 +356,11 @@ class ArabicAlphabetData {
         harakaName: haraka.nameArabic,
         segmentKind: 'example',
         exampleNumber: exNum,
+        exampleWord: meta?.targetWord,
+        ayahSnippet: meta?.ayahSnippet,
+        exampleSurahName: meta?.surahNameArabic,
+        exampleSurahNumber: meta?.surahNumber,
+        exampleAyahNumber: meta?.ayahNumber,
       ));
     }
 
@@ -411,6 +424,11 @@ class ArabicAlphabetData {
           harakaName: t.harakaName,
           segmentKind: t.segmentKind,
           exampleNumber: t.exampleNumber,
+          exampleWord: t.exampleWord,
+          ayahSnippet: t.ayahSnippet,
+          exampleSurahName: t.exampleSurahName,
+          exampleSurahNumber: t.exampleSurahNumber,
+          exampleAyahNumber: t.exampleAyahNumber,
         ));
       }
     }
